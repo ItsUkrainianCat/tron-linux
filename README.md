@@ -32,6 +32,21 @@ NixOS verification runs `nix store verify --recursive --no-trust /run/current-sy
 
 Startup entries are inventory only. Deleted executables can be the result of ordinary upgrades. Engine limits, inaccessible processes, links, mounts and missing rules can limit coverage. ClamAV skips symlinks and filesystem boundaries. YARA skips symlinks but may traverse nested mounts. Select specific directories and use trusted rules. A negative scan cannot rule out compromise.
 
+## Arch Linux and pacman
+
+Run `./tron.py pacman` or `./tron.py pacman --json` with Python 3.11+ and the host's pacman on PATH. This command needs neither ClamAV nor sudo. The same checks run automatically in `verify` and `run --verify` on Arch Linux and recognized derivatives. Use the explicit command on a distribution whose os-release does not indicate Arch ancestry.
+
+| pacman query | What to look for |
+| --- | --- |
+| `-Dkq` | Local database inconsistencies, conflicts and unsatisfied dependencies |
+| `-Qkq` | Missing package-owned files |
+| `-Qkk` | File property mismatches using installed package metadata. Missing mtree manifests mark the report incomplete |
+| `-Qdtq` | Dependencies no longer required by other installed packages |
+| `-Qmq` | Foreign packages absent from the configured sync databases, including many AUR packages |
+| `-Qu` | Available upgrades according to cached repository data |
+
+The last three queries are informational. Repository data may be stale. No databases are refreshed and no packages are installed, removed or upgraded. Inspect reported discrepancies before acting, especially locally modified configuration files. The checks rely on local metadata and cannot prove the integrity of the package database itself.
+
 ## NixOS repair
 
 ```sh

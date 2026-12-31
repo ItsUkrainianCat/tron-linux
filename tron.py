@@ -11,6 +11,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pacman_checks
 import remediation
 import vault
 
@@ -187,11 +188,24 @@ def verify(distro, timeout):
         command = ["dpkg", "--verify"]
     elif family & {"fedora", "rhel", "suse"}:
         command = ["rpm", "-Va", "--noscripts"]
-    elif "arch" in family:
-        command = ["pacman", "-Qkk", "--quiet"]
     else:
         return result("Integrity", "error", "No verifier for this distribution")
     return dict(run("Integrity", command, timeout), command=command)
+
+
+def verification_stages(distro, timeout):
+    family = {distro.get("ID"), *distro.get("ID_LIKE", "").split()}
+    if family & {
+        "arch",
+        "archlinux",
+        "manjaro",
+        "endeavouros",
+        "garuda",
+        "cachyos",
+        "artix",
+    }:
+        return list(pacman_checks.checks(timeout))
+    return [verify(distro, timeout)]
 
 
 def rootkits(args):
@@ -234,7 +248,9 @@ def report(args):
         if args.rootkits:
             stages.extend(rootkits(args))
         if args.verify:
-            stages.append(verify(distro, args.timeout))
+            stages.extend(verification_stages(distro, args.timeout))
+    elif args.action == "pacman":
+        stages = list(pacman_checks.checks(args.timeout))
     elif args.action == "repair":
         if distro.get("ID") != "nixos":
             raise ValueError("Automatic store repair requires NixOS")
@@ -246,7 +262,7 @@ def report(args):
     elif args.action == "audit":
         stages = list(audit())
     else:
-        stages = [verify(distro, args.timeout)]
+        stages = verification_stages(distro, args.timeout)
     code = max(
         {"ok": 0, "info": 0, "review": 1, "error": 2}[s["status"]] for s in stages
     )
@@ -289,6 +305,10 @@ def main(argv=None):
     actions = parser.add_subparsers(dest="action", required=True)
     for name, desc in (
         ("run", "audit, scan, and optionally verify in one report"),
+        (
+            "pacman",
+            "check pacman database, installed files and cached package inventories",
+        ),
         ("repair", "verify running NixOS closure and plan repairs"),
         (
             "rootkits",

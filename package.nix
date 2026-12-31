@@ -10,11 +10,13 @@
 }:
 stdenvNoCC.mkDerivation {
   pname = "tron-linux";
-  version = "0.3.0";
+  version = "0.4.0";
   src = lib.fileset.toSource {
     root = ./.;
     fileset = lib.fileset.unions [
       ./tron.py
+      ./aur.py
+      ./test_aur.py
       ./vault.py
       ./remediation.py
       ./pacman_checks.py
@@ -36,7 +38,7 @@ stdenvNoCC.mkDerivation {
     python3 -m unittest -v
   '';
   installPhase = ''
-    install -Dm644 -t "$out/lib/tron-linux" tron.py vault.py remediation.py pacman_checks.py
+    install -Dm644 -t "$out/lib/tron-linux" tron.py vault.py remediation.py pacman_checks.py aur.py
     makeWrapper ${python3}/bin/python3 "$out/bin/tron-linux" \
       --add-flags "-E -s $out/lib/tron-linux/tron.py" \
       --prefix PATH : ${

@@ -32,6 +32,44 @@ NixOS verification runs `nix store verify --recursive --no-trust /run/current-sy
 
 Startup entries are inventory only. Deleted executables can be the result of ordinary upgrades. Engine limits, inaccessible processes, links, mounts and missing rules can limit coverage. ClamAV skips symlinks and filesystem boundaries. YARA skips symlinks but may traverse nested mounts. Select specific directories and use trusted rules. A negative scan cannot rule out compromise.
 
+## Review an AUR package before installing
+
+Run `./tron.py aur` from this checkout with Python 3.11+, or use the packaged `tron-linux aur`. No root access, pacman, AUR helper or antivirus database is needed.
+
+```sh
+# Review local yay, paru and makepkg caches without network access
+tron-linux aur
+tron-linux aur --package yay
+tron-linux aur --cache /path/to/custom/cache
+
+# Review a local directory containing PKGBUILD
+tron-linux aur ./path/to/recipe
+
+# Request the current recipe and maintainer from the AUR before installing
+tron-linux aur --package yay --fetch
+```
+
+The default search looks for package directories immediately under `$XDG_CACHE_HOME/yay`, `$XDG_CACHE_HOME/paru/clone` and `$XDG_CACHE_HOME/makepkg`, falling back to `~/.cache`. Use repeatable `--cache` options for other helper layouts. Local `--package` matches the directory name, which can be the package base for split packages. An empty cache gives an incomplete result. Cache contents may differ from the installed version.
+
+Only `--fetch` sends a package name to aur.archlinux.org. It reads the AUR metadata and compressed package-base snapshot in memory. It never executes the recipe, invokes makepkg, extracts files to disk or downloads URLs declared by the recipe. The command runs independently of your AUR helper and does not block installs.
+
+### Compare revisions
+
+Save a single-package report **outside** the recipe directory, then compare it on a later review.
+
+```sh
+tron-linux aur --package yay --fetch --json > yay-before.json
+tron-linux aur --package yay --fetch --baseline yay-before.json
+```
+
+Reports include file hashes, source declaration and maintainer comment fingerprints, and, when fetched, the AUR maintainer, package base and version. Use the same package for both runs. Changes prompt review, including ordinary version bumps. Local maintainer comments are self-reported. Only two fetched reports can compare actual AUR account names. Metadata and snapshot requests are separate and may straddle a new revision.
+
+### Read the findings
+
+The auditor checks PKGBUILD, .SRCINFO, install scripts and other recipe text for download commands, suspicious URLs, disabled checks, decoding, credential or browser paths, persistence and privilege changes. Findings include file names and line numbers where available. Exit 0 means no matching indicators, 1 means review findings, and 2 means incomplete coverage. Inspect any findings even on exit 2.
+
+Local reviews exclude top-level .git, src and pkg directories and built .pkg.tar.zst, .pkg.tar.xz and .pkg.tar.gz archives. Limits include 512 entries, 2 MiB per file and 16 MiB per recipe or decompressed archive. Unsupported files, links and oversized input can produce incomplete results. The rules match text and can miss computed or obfuscated behavior. Review the exact checkout you plan to build, including hooks, dependencies and upstream sources. A clean report cannot establish that a package is safe.
+
 ## Arch Linux and pacman
 
 Run `./tron.py pacman` or `./tron.py pacman --json` with Python 3.11+ and the host's pacman on PATH. This command needs neither ClamAV nor sudo. The same checks run automatically in `verify` and `run --verify` on Arch Linux and recognized derivatives. Use the explicit command on a distribution whose os-release does not indicate Arch ancestry.

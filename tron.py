@@ -11,6 +11,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import aur
 import pacman_checks
 import remediation
 import vault
@@ -249,6 +250,8 @@ def report(args):
             stages.extend(rootkits(args))
         if args.verify:
             stages.extend(verification_stages(distro, args.timeout))
+    elif args.action == "aur":
+        stages = list(aur.audit(args))
     elif args.action == "pacman":
         stages = list(pacman_checks.checks(args.timeout))
     elif args.action == "repair":
@@ -292,7 +295,9 @@ def report(args):
                     print("  ", ascii(line))
         print(
             [
-                "No findings reported.",
+                "No matching indicators. Manual review still required."
+                if args.action == "aur"
+                else "No findings reported.",
                 "Review findings before taking action.",
                 "Incomplete. Check errors and any findings above.",
             ][code]
@@ -304,6 +309,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="tron-linux", description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
     for name, desc in (
+        ("aur", "statically review AUR recipes without building or installing"),
         ("run", "audit, scan, and optionally verify in one report"),
         (
             "pacman",
@@ -324,6 +330,8 @@ def main(argv=None):
             p.add_argument(
                 "--timeout", type=int, default=3600, help="seconds per command"
             )
+        if name == "aur":
+            aur.configure(p)
         if name == "repair":
             p.add_argument(
                 "--apply",
@@ -376,6 +384,13 @@ def main(argv=None):
     )
     actions.add_parser("list", help="list quarantine receipts")
     args = parser.parse_args(argv)
+    if args.action == "aur":
+        if args.fetch and (not args.package or args.cache):
+            parser.error("--fetch requires --package NAME and cannot use --cache")
+        if args.directory and args.cache:
+            parser.error("choose a directory or --cache")
+        if args.baseline and not (args.directory or args.package):
+            parser.error("--baseline requires a directory or --package NAME")
     if getattr(args, "timeout", 1) < 1:
         parser.error("--timeout must be positive")
     try:

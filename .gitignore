@@ -1,0 +1,5 @@
+__pycache__/
+result
+result-*
+.ruff_cache/
+*.pyc

@@ -1,20 +1,76 @@
 # Tron Linux Edition
 
-An independent Linux fork of [Tron](https://github.com/bmrf/tron). The `linux` branch replaces the Windows scripts with a Python 3.11+ CLI. The original Windows tree is preserved in Git history at `552aa36`. The upstream MIT license is retained. ClamAV and YARA are separate dependencies under their own licenses.
+Review an Arch User Repository (AUR) package before you build it, check installed packages with pacman, or scan files for malware. On NixOS you can also verify and repair the running system’s Nix store paths.
+
+[Quick start](#quick-start) · [AUR review](#review-an-aur-package-before-installing) · [pacman](#arch-linux-and-pacman) · [NixOS](#quick-start-on-nixos) · [File scans](#scan-files-for-malware) · [Troubleshooting](#troubleshooting)
+
+## Quick start
+
+With Git and **Python 3.11 or newer**, run these commands as your regular user. The AUR review needs no extra Python packages, AUR helper, or antivirus database.
+
+```sh
+git clone --branch linux https://github.com/ItsUkrainianCat/tron-linux.git
+cd tron-linux
+python3 --version
+./tron.py aur --package yay --fetch
+```
+
+Replace `yay` with the AUR package name you want to check. This downloads the public recipe and maintainer information from the AUR. **It never builds or installs the package.**
+
+### How to read the result
+
+| Result | Exit code | What to do |
+| --- | --- | --- |
+| `OK` | 0 | No matching indicators. Read the recipe and its hooks before building. |
+| `REVIEW` | 1 | Inspect the reported files and lines. For example, a `SKIP` checksum deserves a look at how the source is verified. |
+| `ERROR` | 2 | The review was incomplete. Read the error and any findings, then retry after fixing the issue. |
+
+To review the exact files you intend to build, point Tron at the directory containing `PKGBUILD`. The following example uses an existing yay cache and makes no network requests.
+
+```sh
+./tron.py aur "$HOME/.cache/yay/yay"
+```
+
+### Choose your next check
+
+| Goal | Command from the repository directory |
+| --- | --- |
+| Review local yay, paru and makepkg caches | `./tron.py aur` |
+| Check installed Arch packages | `./tron.py pacman` |
+| Review startup entries and running processes | `./tron.py audit` |
+| Save an AUR report for [revision comparison](#compare-revisions) | `./tron.py aur --package yay --fetch --json > yay-before.json` |
+| See all commands or options | `./tron.py --help` or `./tron.py aur --help` |
+
+The commands above do not modify installed packages. The JSON example writes a local report. To update an existing checkout, run `git pull --ff-only` from the repository directory.
 
 ## Quick start on NixOS
 
-From the repository directory, with Nix flakes enabled, run as your ordinary user.
+With Nix flakes enabled, you can run the public Linux branch directly without cloning the repository.
 
 ```sh
-nix run . -- audit
-nix run . -- update
-nix run . -- run ~/Downloads
+nix run github:ItsUkrainianCat/tron-linux/linux -- aur --package yay --fetch
+```
+
+For repeated use, run the following in the cloned repository. This builds the CLI with ClamAV and YARA and puts it on your current shell’s search path.
+
+```sh
+nix build
+export PATH="$PWD/result/bin:$PATH"
+tron-linux audit
+```
+
+Without flakes, replace `nix build` with `nix-build` using a recent nixpkgs channel. After pulling updates, rebuild to refresh `result`. See [NixOS repair](#nixos-repair) and [scheduled scans](#optional-nixos-service).
+
+## Scan files for malware
+
+The examples below use `tron-linux` for the packaged CLI. **If running from source, use `./tron.py` instead** and install ClamAV with FreshClam through your distribution. YARA 4.x is optional for `--rules`.
+
+```sh
+tron-linux update
+tron-linux scan "$HOME/Downloads"
 ```
 
 `update` contacts the ClamAV mirrors through FreshClam and writes signatures to `~/.local/share/tron-linux/clamav`. Repeat it regularly if you use this private database. Skip this step if your system already keeps a current ClamAV database. Scans prefer a system daily database in `/var/lib/clamav`, then the user database, then ClamAV's compiled default. Use `--database PATH` to select a trusted database explicitly.
-
-For repeated use, `nix build` creates `./result/bin/tron-linux`. Without flakes, use `nix-build` with a recent nixpkgs channel. On other Linux systems, install Python 3.11+, ClamAV (including FreshClam), and optionally YARA 4.x. Run `./tron.py` in place of `tron-linux`.
 
 ## Commands
 
@@ -38,15 +94,15 @@ Run `./tron.py aur` from this checkout with Python 3.11+, or use the packaged `t
 
 ```sh
 # Review local yay, paru and makepkg caches without network access
-tron-linux aur
-tron-linux aur --package yay
-tron-linux aur --cache /path/to/custom/cache
+./tron.py aur
+./tron.py aur --package yay
+./tron.py aur --cache /path/to/custom/cache
 
 # Review a local directory containing PKGBUILD
-tron-linux aur ./path/to/recipe
+./tron.py aur ./path/to/recipe
 
 # Request the current recipe and maintainer from the AUR before installing
-tron-linux aur --package yay --fetch
+./tron.py aur --package yay --fetch
 ```
 
 The default search looks for package directories immediately under `$XDG_CACHE_HOME/yay`, `$XDG_CACHE_HOME/paru/clone` and `$XDG_CACHE_HOME/makepkg`, falling back to `~/.cache`. Use repeatable `--cache` options for other helper layouts. Local `--package` matches the directory name, which can be the package base for split packages. An empty cache gives an incomplete result. Cache contents may differ from the installed version.
@@ -58,8 +114,8 @@ Only `--fetch` sends a package name to aur.archlinux.org. It reads the AUR metad
 Save a single-package report **outside** the recipe directory, then compare it on a later review.
 
 ```sh
-tron-linux aur --package yay --fetch --json > yay-before.json
-tron-linux aur --package yay --fetch --baseline yay-before.json
+./tron.py aur --package yay --fetch --json > yay-before.json
+./tron.py aur --package yay --fetch --baseline yay-before.json
 ```
 
 Reports include file hashes, source declaration and maintainer comment fingerprints, and, when fetched, the AUR maintainer, package base and version. Use the same package for both runs. Changes prompt review, including ordinary version bumps. Local maintainer comments are self-reported. Only two fetched reports can compare actual AUR account names. Metadata and snapshot requests are separate and may straddle a new revision.
@@ -151,6 +207,20 @@ Import the module from a local checkout reachable by your NixOS configuration, o
 
 Enabling the module installs the CLI and defaults `services.clamav.updater.enable` to true. Omit `schedule`, `user` and `paths` for CLI and updates alone. Scheduled scans use the system database, a normal user, a private network namespace, private temporary directories and read-only home access. Avoid temporary directories as scan targets. Findings and errors intentionally cause a nonzero service exit. Review `journalctl -u tron-linux.service` and `systemctl status clamav-freshclam.service`.
 
+## Troubleshooting
+
+| Symptom | Next step |
+| --- | --- |
+| `tron-linux: command not found` | From the cloned directory use `./tron.py --help`, or follow the Nix build steps above. |
+| `No cached PKGBUILD found` | Use `./tron.py aur --package yay --fetch` for a public package or pass the directory containing your local PKGBUILD. |
+| AUR request fails | Check the exact AUR package name and network access. For offline review, point the command at a local recipe directory. |
+| pacman is missing | Run `pacman` checks on the Arch installation you want to inspect. AUR recipe review works independently. |
+| ClamAV reports zero signatures | Run `tron-linux update` as your regular user and check that FreshClam finished successfully before scanning again. |
+
 ## Development
 
 `nix flake check` runs unit tests, tests both real engines with harmless fixture signatures, exercises corruption and repair in an isolated local Nix store, evaluates a sample NixOS configuration and builds its scan script. It does not boot a VM. For direct tests use `python3 -m unittest -v` as a regular user. The engine test skips when either executable is missing.
+
+## Project history and license
+
+An independent Linux fork of [Tron](https://github.com/bmrf/tron). The `linux` branch replaces the Windows scripts with a Python 3.11+ CLI. The original Windows tree is preserved in Git history at `552aa36`. The upstream MIT license is retained. ClamAV and YARA are separate dependencies under their own licenses.

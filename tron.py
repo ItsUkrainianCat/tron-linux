@@ -11,6 +11,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import remediation
 import vault
 
 
@@ -96,37 +97,42 @@ def default_database():
     return None
 
 
-def scan(args):
-    for path in args.paths:
+def scan(args, paths=None):
+    targets = []
+    for path in args.paths if paths is None else paths:
         path = path.absolute()
         if path.is_symlink() or not (path.is_file() or path.is_dir()):
             yield result(
                 "Target", "error", f"Expected a regular file or directory: {path}"
             )
             continue
-        command = [
-            "clamscan",
-            "--recursive",
-            "--infected",
-            "--stdout",
-            "--follow-dir-symlinks=0",
-            "--follow-file-symlinks=0",
-            "--cross-fs=no",
-            "--alert-exceeds-max=yes",
-        ]
-        database = args.database or default_database()
-        if database:
-            command.append(f"--database={database.absolute()}")
-        stage = run("ClamAV", command + [str(path)], args.timeout)
-        if stage["status"] == "error" and database is None:
-            stage["details"] += (
-                "\nIf signatures are missing, run tron-linux update as your normal user."
-            )
-        yield dict(
-            stage,
-            target=str(path),
-            database=str(database) if database else "engine default",
+        targets.append(str(path))
+    if not targets:
+        return
+    command = [
+        "clamscan",
+        "--recursive",
+        "--infected",
+        "--stdout",
+        "--follow-dir-symlinks=0",
+        "--follow-file-symlinks=0",
+        "--cross-fs=no",
+        "--alert-exceeds-max=yes",
+    ]
+    database = args.database or default_database()
+    if database:
+        command.append(f"--database={database.absolute()}")
+    stage = run("ClamAV", command + targets, args.timeout)
+    if stage["status"] == "error" and database is None:
+        stage["details"] += (
+            "\nIf signatures are missing, run tron-linux update as your normal user."
         )
+    yield dict(
+        stage,
+        target=targets,
+        database=str(database) if database else "engine default",
+    )
+    for path in targets:
         if args.rules:
             yield dict(
                 run(
@@ -174,16 +180,9 @@ def audit():
 def verify(distro, timeout):
     family = {distro.get("ID"), *distro.get("ID_LIKE", "").split()}
     if "nixos" in family:
-        command = [
-            "nix",
-            "--extra-experimental-features",
-            "nix-command",
-            "store",
-            "verify",
-            "--recursive",
-            "--no-trust",
-            "/run/current-system",
-        ]
+        return remediation.nix_stage(
+            "verify", [remediation.CURRENT], timeout, recursive=True
+        )
     elif "debian" in family:
         command = ["dpkg", "--verify"]
     elif family & {"fedora", "rhel", "suse"}:
@@ -195,6 +194,36 @@ def verify(distro, timeout):
     return dict(run("Integrity", command, timeout), command=command)
 
 
+def rootkits(args):
+    root = remediation.system_root(getattr(args, "root", Path("/")))
+    if root == Path("/"):
+        modules = Path("/run/current-system/kernel-modules")
+        if modules.exists():
+            yield remediation.nix_stage(
+                "verify", [str(modules)], args.timeout, recursive=True
+            )
+        try:
+            warnings = remediation.kernel_indicators()
+            yield result(
+                "Loaded module indicators", "review" if warnings else "ok", warnings
+            )
+        except OSError as exc:
+            yield result("Loaded module indicators", "error", str(exc))
+    targets = []
+    for path, kind in remediation.locations(root):
+        if kind != "scan":
+            yield result("Skipped rootkit target", "info", f"{kind}: {path}")
+            continue
+        if path.name == "ld.so.preload":
+            yield result("Review global library preload", "review", str(path))
+        targets.append(path)
+    if not targets:
+        yield result("Rootkit targets", "error", "No supported locations available")
+        return
+    # Load the signature database once for all of the selected directories.
+    yield from scan(args, targets)
+
+
 def report(args):
     try:
         distro = platform.freedesktop_os_release()
@@ -202,8 +231,16 @@ def report(args):
         distro = {"PRETTY_NAME": "Linux"}
     if args.action == "run":
         stages = [*audit(), *scan(args)]
+        if args.rootkits:
+            stages.extend(rootkits(args))
         if args.verify:
             stages.append(verify(distro, args.timeout))
+    elif args.action == "repair":
+        if distro.get("ID") != "nixos":
+            raise ValueError("Automatic store repair requires NixOS")
+        stages = list(remediation.repair(args.apply, args.timeout))
+    elif args.action == "rootkits":
+        stages = list(rootkits(args))
     elif args.action == "scan":
         stages = list(scan(args))
     elif args.action == "audit":
@@ -252,6 +289,11 @@ def main(argv=None):
     actions = parser.add_subparsers(dest="action", required=True)
     for name, desc in (
         ("run", "audit, scan, and optionally verify in one report"),
+        ("repair", "verify running NixOS closure and plan repairs"),
+        (
+            "rootkits",
+            "check rootkit indicators and scan persistence and module locations",
+        ),
         ("scan", "ClamAV and optional YARA scan"),
         ("audit", "inventory startup entries and review visible processes"),
         ("verify", "verify installed package contents or the running NixOS closure"),
@@ -262,18 +304,44 @@ def main(argv=None):
             p.add_argument(
                 "--timeout", type=int, default=3600, help="seconds per command"
             )
+        if name == "repair":
+            p.add_argument(
+                "--apply",
+                action="store_true",
+                help="repair confirmed corrupt store paths then recheck",
+            )
+        if name == "rootkits":
+            p.add_argument(
+                "--root",
+                type=Path,
+                default=Path("/"),
+                help="optional offline system root",
+            )
         if name == "run":
+            p.add_argument(
+                "--rootkits", action="store_true", help="also check rootkit indicators"
+            )
             p.add_argument(
                 "--verify", action="store_true", help="also verify system packages"
             )
-        if name in ("scan", "run"):
+        if name in ("scan", "run", "rootkits"):
             p.add_argument(
                 "--database", type=Path, help="override ClamAV database path"
             )
             p.add_argument(
                 "--rules", type=Path, help="also run YARA using this trusted rule file"
             )
-            p.add_argument("paths", nargs="+", type=Path)
+            if name != "rootkits":
+                p.add_argument("paths", nargs="+", type=Path)
+    for name, desc in (
+        ("isolate", "remove a confirmed artifact from an offline Linux tree"),
+        ("recover", "return an isolated artifact to its original offline path"),
+    ):
+        p = actions.add_parser(name, help=desc)
+        p.add_argument("--root", type=Path, required=True, help="offline Linux tree")
+        p.add_argument("--sha256", required=True, help="reviewed artifact SHA-256")
+        p.add_argument("item", help="original path relative to the offline root")
+        p.add_argument("--apply", action="store_true", help="execute the move")
     for name, desc in (
         ("quarantine", "move one owned file into private storage"),
         ("restore", "restore one quarantined file by ID"),
@@ -291,6 +359,20 @@ def main(argv=None):
     if getattr(args, "timeout", 1) < 1:
         parser.error("--timeout must be positive")
     try:
+        if args.action in ("isolate", "recover"):
+            print(
+                json.dumps(
+                    remediation.artifact(
+                        args.root,
+                        args.item,
+                        args.sha256,
+                        recover=args.action == "recover",
+                        apply=args.apply,
+                    ),
+                    indent=2,
+                )
+            )
+            return 0
         if args.action == "update":
             return update()
         if args.action in ("list", "quarantine", "restore"):

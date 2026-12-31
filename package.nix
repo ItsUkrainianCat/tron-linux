@@ -5,20 +5,24 @@
   makeWrapper,
   clamav,
   yara,
+  nix,
 }:
 stdenvNoCC.mkDerivation {
   pname = "tron-linux";
-  version = "0.1.0";
+  version = "0.2.0";
   src = lib.fileset.toSource {
     root = ./.;
     fileset = lib.fileset.unions [
       ./tron.py
       ./vault.py
+      ./remediation.py
+      ./test_remediation.py
       ./test_tron.py
     ];
   };
   nativeBuildInputs = [ makeWrapper ];
   nativeCheckInputs = [
+    nix
     python3
     clamav
     yara
@@ -28,7 +32,7 @@ stdenvNoCC.mkDerivation {
     python3 -m unittest -v
   '';
   installPhase = ''
-    install -Dm644 -t "$out/lib/tron-linux" tron.py vault.py
+    install -Dm644 -t "$out/lib/tron-linux" tron.py vault.py remediation.py
     makeWrapper ${python3}/bin/python3 "$out/bin/tron-linux" \
       --add-flags "-E -s $out/lib/tron-linux/tron.py" \
       --prefix PATH : ${
